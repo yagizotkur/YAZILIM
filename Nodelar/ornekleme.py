@@ -23,11 +23,11 @@ class RoverMaster(Node):
         self.get_logger().info(" ROVER ORNEKLEME BAŞLATILIYOR...")
         
         # --- KİLİTLER (THREAD SAFETY) ---
-        self.data_lock = Lock() # Veri okuma/yazma için
-        self.yolo_lock = Lock() # Model tahmini için 
+        self.data_lock = Lock() # Veri koruma için
+        self.yolo_lock = Lock() # Yolo yükünü koruma için
 
         # --- AYARLAR ---
-        self.DEBUG_VISUAL = False # False yap, işlemci rahatlasın 
+        self.DEBUG_VISUAL = False # İhtiyaç halinde açılır
         self.TIMEOUT_LIMIT = 0.7  # Kayıp görsel için sınır süre
         
         # --- MOTOR AYARLARI ---
@@ -42,41 +42,45 @@ class RoverMaster(Node):
         self.MAX_TURN = 0.6        # rad/s
 
         # --- YOLO & DOSYA AYARLARI ---
-        self.TARGET_CLASS_ID = None 
-        self.CONFIDENCE_THRESHOLD = 0.6
+        self.TARGET_CLASS_ID = None # Belki başka şeyler de algılanması gerekirse diye ekledim
+        self.CONFIDENCE_THRESHOLD = 0.7 # Emin olma yüzdesi
         
         user_home = os.path.expanduser("~")
-        self.desktop_path = user_home
+        self.desktop_path = user_home # Mevcut bilgisayarın home yolunu bulur
         if os.path.exists(os.path.join(user_home, "Masaüstü")):
             self.desktop_path = os.path.join(user_home, "Masaüstü")
         elif os.path.exists(os.path.join(user_home, "Desktop")):
             self.desktop_path = os.path.join(user_home, "Desktop")
-            
+        # Fotoğrafların kaydedileceği klasör oluşturulur.    
         self.save_dir = os.path.join(self.desktop_path, "rover_fotograflar")
         os.makedirs(self.save_dir, exist_ok=True)
 
         # Model Yükleme
-        model_name = "yolov11n.pt"
-        model_path = os.path.join(self.desktop_path, model_name)
+        model_name = "best.pt" 
+        model_path = os.path.join(self.desktop_path, model_name) # best.pt masaüstünde bulundurulmalı!
+        
         try:
             if os.path.exists(model_path):
+                # Model varsa yükle
+                self.get_logger().info(f' Özel Model Yüklendi: {model_path}')
                 self.model = YOLO(model_path)
-                self.get_logger().info(f' Model: {model_path}')
             else:
-                self.get_logger().warn(' Model İndiriliyor...')
-                self.model = YOLO(model_name)
+                error_msg = f" Kritik Hata: '{model_name}' dosyası Masaüstünde bulunamadı!"
+                self.get_logger().error(error_msg)
+                raise FileNotFoundError(error_msg)
+                
         except Exception as e:
-            self.get_logger().error(f' Model Hatası: {e}')
+            self.get_logger().error(f' Model Başlatılamadı: {e}')
             raise e
 
-        # --- NAVİGASYON ---
+        # --- Navigasyon ---
         self.global_goal_x = 61.0
         self.global_goal_y = 34.0
         
         self.pose_x = 0.0
         self.pose_y = 0.0
         self.pose_yaw = 0.0
-        
+        # -Hız
         self.prev_v = 0.0     
         self.prev_w = 0.0
         
@@ -96,7 +100,7 @@ class RoverMaster(Node):
         self.photo_count = 0
         self.TARGET_PHOTO_LIMIT = 5
         self.last_yolo_time = 0
-        self.YOLO_INTERVAL = 0.15 # ~7 fps
+        self.YOLO_INTERVAL = 0.15 # ~7 fps(yaklaşık)
 
         self.fx = 600.0; self.cx = 320.0
 
@@ -157,8 +161,8 @@ class RoverMaster(Node):
         has_display = os.environ.get("DISPLAY") is not None
         results = None
 
-        # MODEL TAHMİNİ (YOLO KİLİDİ)
-        # Bu kilit, model çalışırken başka thread'in müdahalesini engeller.
+        # Birden fazla ID olursa diye kondu,sadece kaya için eğitilecekse burası silinecek
+        # Bu kilit model çalışırken başka nesnenin müdahalesini engeller
         with self.yolo_lock:
             results = self.model(current_rgb, verbose=False)
 
@@ -236,7 +240,7 @@ class RoverMaster(Node):
             if self.arrival_time is None:
                 self.arrival_time = current_sys_time
                 self.last_photo_time = current_sys_time
-                self.get_logger().info("📸 Çekim Başlıyor...")
+                self.get_logger().info(" Çekim Başlıyor...")
             elif current_sys_time - self.arrival_time > 3.0: 
                 if self.state != "MISSION_COMPLETE":
                     if current_sys_time - self.last_photo_time > 1.0:
@@ -245,7 +249,7 @@ class RoverMaster(Node):
                         self.last_photo_time = current_sys_time
                         if self.photo_count >= self.TARGET_PHOTO_LIMIT:
                             self.state = "MISSION_COMPLETE"
-                            self.get_logger().info("🏆 BİTTİ!")
+                            self.get_logger().info(" BİTTİ!")
 
         elif self.state == "MISSION_COMPLETE":
             target_v = 0.0; target_w = 0.0
@@ -262,9 +266,8 @@ class RoverMaster(Node):
             if dist_val < 0.5:
                 self.state = "STOPPED"
             else:
-                # --- TANK GÖRSEL SÜRÜŞÜ (PID mantığına uyguun çünkü pıd eklenicek) ---
+                # --- TANK GÖRSEL SÜRÜŞÜ ---
                 #  Açı hatası kullanıyoruz.
-                
                 # Açı hatası çok büyükse (> 20 derece / 0.35 rad) -> Dur ve Dön
                 if abs(angle_val) > 0.35:
                     target_v = 0.0
